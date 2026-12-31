@@ -50,7 +50,7 @@ jobs:
           FTP_REMOTE_DIR: ${{ secrets.FTP_REMOTE_DIR }}
         run: |
           set -euo pipefail
-          index=$(find dist -type f -name index.html | head -n 1)
+          index=$(find dist -type f -name index.html | awk -F/ 'NR == 1 || NF < min || (NF == min && $0 < best) { min = NF; best = $0 } END { if (NR > 0) print best }')
           if [ -z "$index" ]; then
             echo "::error::No index.html found under dist; cannot deploy."
             exit 1
@@ -58,14 +58,20 @@ jobs:
           build_dir=$(dirname "$index")
           target="/${FTP_REMOTE_DIR#/}"
           target="${target%/}"
+          curl_user=${FTP_USER//\\/\\\\}
+          curl_user=${curl_user//\"/\\\"}
+          curl_pass=${FTP_PASSWORD//\\/\\\\}
+          curl_pass=${curl_pass//\"/\\\"}
           count=0
           while IFS= read -r -d '' file; do
             rel="${file#"$build_dir"/}"
             encoded=$(python3 -c 'import sys, urllib.parse; print("/".join(urllib.parse.quote(p) for p in sys.argv[1].split("/")))' "$rel")
-            curl --fail --silent --show-error --ssl-reqd --ftp-create-dirs \
-              --user "${FTP_USER}:${FTP_PASSWORD}" \
-              --upload-file "$file" \
-              "ftp://${FTP_HOST}${target}/${encoded}"
+            printf 'user = "%s:%s"\n' "$curl_user" "$curl_pass" | \
+              curl --fail --silent --show-error --ssl-reqd --ftp-create-dirs \
+                --connect-timeout 30 --max-time 300 \
+                --config - \
+                --upload-file "$file" \
+                "ftp://${FTP_HOST}${target}/${encoded}"
             count=$((count + 1))
           done < <(find "$build_dir" -type f -print0)
           echo "Uploaded ${count} files to ${FTP_HOST}${target}."
