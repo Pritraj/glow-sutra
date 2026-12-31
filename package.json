@@ -1,0 +1,5 @@
+{
+  "name": "glow-sutra",
+  "private": true,
+  "scripts": { "check": "node --test" }
+}
