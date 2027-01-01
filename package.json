@@ -4,6 +4,7 @@
   "scripts": {
     "ng": "ng",
     "start": "ng serve",
+    "dev": "ng serve --open",
     "build": "ng build",
     "test": "node --test tests/static-output.test.mjs",
     "check": "npm run build && npm test"
