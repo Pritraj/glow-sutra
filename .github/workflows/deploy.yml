@@ -1,0 +1,78 @@
+name: Deploy to GoDaddy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: godaddy-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Set up Node.js
+        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Build and test
+        run: npm run check
+      - name: Check deploy secrets
+        id: deploy_secrets
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_REMOTE_DIR: ${{ secrets.FTP_REMOTE_DIR }}
+        run: |
+          if [ -z "$FTP_HOST" ] || [ -z "$FTP_USER" ] || [ -z "$FTP_PASSWORD" ] || [ -z "$FTP_REMOTE_DIR" ]; then
+            echo "::notice::Deploy skipped: set FTP_HOST, FTP_USER, FTP_PASSWORD and FTP_REMOTE_DIR as repository secrets."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload build to GoDaddy over FTPS
+        if: steps.deploy_secrets.outputs.ready == 'true'
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_REMOTE_DIR: ${{ secrets.FTP_REMOTE_DIR }}
+        run: |
+          set -euo pipefail
+          index=$(find dist -type f -name index.html | awk -F/ 'NR == 1 || NF < min || (NF == min && $0 < best) { min = NF; best = $0 } END { if (NR > 0) print best }')
+          if [ -z "$index" ]; then
+            echo "::error::No index.html found under dist; cannot deploy."
+            exit 1
+          fi
+          build_dir=$(dirname "$index")
+          target="/${FTP_REMOTE_DIR#/}"
+          target="${target%/}"
+          curl_user=${FTP_USER//\\/\\\\}
+          curl_user=${curl_user//\"/\\\"}
+          curl_pass=${FTP_PASSWORD//\\/\\\\}
+          curl_pass=${curl_pass//\"/\\\"}
+          count=0
+          while IFS= read -r -d '' file; do
+            rel="${file#"$build_dir"/}"
+            encoded=$(python3 -c 'import sys, urllib.parse; print("/".join(urllib.parse.quote(p) for p in sys.argv[1].split("/")))' "$rel")
+            printf 'user = "%s:%s"\n' "$curl_user" "$curl_pass" | \
+              curl --fail --silent --show-error --ssl-reqd --ftp-create-dirs \
+                --connect-timeout 30 --max-time 300 \
+                --config - \
+                --upload-file "$file" \
+                "ftp://${FTP_HOST}${target}/${encoded}"
+            count=$((count + 1))
+          done < <(find "$build_dir" -type f -print0)
+          echo "Uploaded ${count} files to ${FTP_HOST}${target}."
+          echo "Files on the server that this build did not create were left untouched."
